@@ -4,6 +4,10 @@ Huffman file compressor / decompressor.
 Usage:
     python huffman.py compress   input.txt   output.huf
     python huffman.py decompress output.huf  restored.txt
+
+Add --show to open a window that animates the Huffman tree being built:
+    python huffman.py compress   input.txt   output.huf   --show
+    python huffman.py decompress output.huf  restored.txt --show
 """
 
 import heapq
@@ -39,26 +43,53 @@ class Node:
         return self.symbol is not None
 
 
-def build_tree(freq):
+def build_tree_steps(freq):
     """
+    Build the Huffman tree, reporting ("yielding") each step as it happens.
+    The GUI uses these steps to animate the tree; build_tree() below just
+    runs them silently. Either way it is the SAME algorithm, written once.
+
     Repeatedly take the TWO least frequent nodes and join them under a new
     parent, until only one node (the root) is left.
     A min-heap (priority queue) gives us the smallest node quickly.
+
+    Steps reported:
+        ("start", forest)              every byte starts as its own one-node tree
+        ("pick",  left, right, forest) the two smallest trees were found
+        ("merge", parent, forest)      they were joined under a new parent
+        ("done",  root)                one tree is left: the Huffman tree
+    'forest' is the list of trees in the heap, smallest first.
     """
     heap = []
     order = 0  # tie-breaker so equal frequencies always come out in the same order
     for symbol in sorted(freq):
         heapq.heappush(heap, (freq[symbol], order, Node(freq[symbol], symbol)))
         order += 1
+    yield ("start", forest_of(heap))
 
     while len(heap) > 1:
+        before = forest_of(heap)
         f1, _, left = heapq.heappop(heap)   # smallest
         f2, _, right = heapq.heappop(heap)  # second smallest
+        yield ("pick", left, right, before)
         parent = Node(f1 + f2, left=left, right=right)
         heapq.heappush(heap, (parent.freq, order, parent))
         order += 1
+        yield ("merge", parent, forest_of(heap))
 
-    return heap[0][2]  # the root
+    yield ("done", heap[0][2])  # the root
+
+
+def forest_of(heap):
+    """The trees currently in the heap, smallest first (for showing them in order)."""
+    return [node for _, _, node in sorted(heap, key=lambda item: item[:2])]
+
+
+def build_tree(freq):
+    """Build the tree without showing anything: run every step and keep the root."""
+    for step in build_tree_steps(freq):
+        pass
+    return step[1]  # the last step is ("done", root)
 
 
 # ---------------------------------------------------------------------------
@@ -147,11 +178,9 @@ def decompress(input_path, output_path):
         f.write(out)
 
 
-def decode(data):
-    """Turn the part after the check bytes back into the original bytes."""
+def read_header(data):
+    """Read the frequency table and padding count. Returns (freq, padding, where the bits start)."""
     pos = 0
-
-    # Read the frequency table back.
     count = int.from_bytes(data[pos:pos + 2], "big")
     pos += 2
     freq = {}
@@ -162,6 +191,12 @@ def decode(data):
 
     padding = data[pos]
     pos += 1
+    return freq, padding, pos
+
+
+def decode(data):
+    """Turn the part after the check bytes back into the original bytes."""
+    freq, padding, pos = read_header(data)
 
     if not freq:  # it was an empty file
         return b""
@@ -193,11 +228,29 @@ def decode(data):
 if __name__ == "__main__":
     import os
 
-    if len(sys.argv) != 4 or sys.argv[1] not in ("compress", "decompress"):
+    args = sys.argv[1:]
+    show = "--show" in args
+    if show:
+        args.remove("--show")
+    if len(args) != 3 or args[0] not in ("compress", "decompress"):
         print(__doc__)
         sys.exit(1)
 
-    mode, src, dst = sys.argv[1:]
+    mode, src, dst = args
+
+    if show:
+        import gui  # only needed for --show, so the normal command never loads Tkinter
+
+        with open(src, "rb") as f:
+            data = f.read()
+        if mode == "compress":
+            gui.show_tree(count_frequencies(data), f"compressing {os.path.basename(src)}")
+        else:
+            if data[:3] != MAGIC:
+                raise ValueError("Not a .huf file")
+            freq, _, _ = read_header(data[3 + integrity.CHECK_SIZE:])
+            gui.show_tree(freq, f"rebuilt from {os.path.basename(src)} to decompress it")
+
     if mode == "compress":
         compress(src, dst)
     else:
